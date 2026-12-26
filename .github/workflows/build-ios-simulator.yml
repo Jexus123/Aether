@@ -1,0 +1,86 @@
+name: Build iOS Simulator App
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.19.0'
+          cache: npm
+          cache-dependency-path: pi-bridge/package-lock.json
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: enhanced
+          cache-read-only: true
+
+      - name: Install iOS build tools
+        run: brew install llvm lld meson ninja xcodegen
+
+      - name: Build Pi Bridge
+        working-directory: pi-bridge
+        run: |
+          npm ci --ignore-scripts --legacy-peer-deps
+          npm run build
+
+      - name: Generate iOS project
+        run: scripts/bootstrap-ios.sh
+
+      - name: Build iPhone simulator app
+        run: |
+          xcodebuild \
+            -project iosApp/Aether.xcodeproj \
+            -scheme Aether \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$PWD/build-sim" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package simulator IPA
+        run: |
+          APP="$PWD/build-sim/Build/Products/Debug-iphonesimulator/Aether.app"
+          test -d "$APP"
+          ls -la "$APP"
+          file "$APP/Aether" || true
+          lipo -info "$APP/Aether" || true
+          rm -rf Payload Aether-ios-simulator.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload Aether-ios-simulator.ipa
+          ls -lh Aether-ios-simulator.ipa
+          du -sh Payload/Aether.app
+
+      - name: Upload simulator IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: Aether-ios-simulator-${{ github.sha }}
+          path: Aether-ios-simulator.ipa
+          retention-days: 14
+          archive: false
+          if-no-files-found: error
